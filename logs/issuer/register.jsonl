@@ -1,0 +1,4 @@
+{"event": "register", "vehicle_id": "veh-001", "member_id": "mem-b99d3fbbc065"}
+{"event": "register", "vehicle_id": "veh-001", "member_id": "mem-2457561e56bd", "trace_reference": "5f5e7dd8e774667aacc16541c3332dac1b8315bb93e21a3195dfd9de3f35629b"}
+{"event": "register", "vehicle_id": "veh-002", "member_id": "mem-21a817a87f06", "trace_reference": "366f0bec271301df90fccbcdb3fc5a2e2704d990a984b5a935b7929c9c40a316"}
+{"event": "register", "vehicle_id": "veh-003", "member_id": "mem-e9fc1999bc9b", "trace_reference": "f83f89f9f5bd57e42cd8217c1415eb04c3dabd5e05eed5091b93cc0f66993f98"}
