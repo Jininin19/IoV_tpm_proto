@@ -1,0 +1,62 @@
+{
+  "output_dir": "experiments/outputs/attack_eval",
+  "rsu_id": "rsu-001",
+  "token_ttl_sec": 6,
+  "challenge_ttl_sec": 5,
+  "expired_wait_sec": 7,
+  "state_maintenance_period_sec": 10,
+  "initial_rho": 1.0,
+  "theta1": 0.7,
+  "theta2": 0.4,
+  "recovery_alpha": 0.04,
+  "attack_rounds": 20,
+  "normal_rounds": 30,
+  "behavior_cycles": 30,
+  "replay_interval_sec": 0.0,
+  "max_reqs_per_window": 4,
+  "resource_sample_interval_sec": 1.0,
+  "stop_on_low_threshold": true,
+  "penalties": {
+    "strong_fail": 0.08,
+    "fast_fail": 0.05,
+    "ctx_conflict": 0.07,
+    "high_freq_invalid": 0.06
+  },
+  "target_nodes": {
+    "replay": "atk-replay-001",
+    "expired": "atk-expired-001",
+    "tamper": "atk-tamper-001",
+    "behavior": {
+      "V_normal": "beh-normal-001",
+      "V_transient": "beh-transient-001",
+      "V_attack": "beh-attack-001"
+    }
+  },
+  "context_tamper": {
+    "field": "version",
+    "version_delta": 1,
+    "domain_value": "RSU-DOMAIN-TAMPERED"
+  },
+  "behavior_profile": {
+    "V_normal": {
+      "burst_start": 100,
+      "burst_end": 101,
+      "replay_times": 0,
+      "tamper_times": 0
+    },
+    "V_transient": {
+      "burst_start": 8,
+      "burst_end": 12,
+      "replay_times": 1,
+      "tamper_times": 1
+    },
+    "V_attack": {
+      "burst_start": 10,
+      "burst_end": 30,
+      "replay_times": 2,
+      "tamper_times": 1,
+      "refresh_strong_every": 6,
+      "post_revoke_attempts": 5
+    }
+  }
+}

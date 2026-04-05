@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request
 from config import ISSUER_HOST, ISSUER_PORT
 from crypto_utils import (
     build_device_binding,
+    build_trace_reference,
     canonical_json,
     issue_member_credential,
     verify_member_commitment_proof,
@@ -24,10 +25,10 @@ logger = JsonLogger()
 def register() -> tuple[Any, int]:
     body = request.get_json(force=True)
     required = [
-        "vehicle_id",
         "tpm_pub_pem",
         "binding_signature",
         "register_time",
+        "member_public_key",
         "trace_reference",
         "commitment",
         "commitment_proof",
@@ -38,9 +39,9 @@ def register() -> tuple[Any, int]:
         return jsonify({"ok": False, "reason": "missing-fields", "fields": missing}), 400
 
     verify_payload = {
-        "vehicle_id": body["vehicle_id"],
         "tpm_pub_pem": body["tpm_pub_pem"],
         "register_time": body["register_time"],
+        "member_public_key": body["member_public_key"],
         "trace_reference": body["trace_reference"],
         "commitment": body["commitment"],
         "commitment_proof": body["commitment_proof"],
@@ -54,6 +55,8 @@ def register() -> tuple[Any, int]:
         return jsonify({"ok": False, "reason": "invalid-binding-signature"}), 400
 
     device_binding = build_device_binding(body["tpm_pub_pem"])
+    if body["trace_reference"] != build_trace_reference(body["member_public_key"]):
+        return jsonify({"ok": False, "reason": "invalid-trace-reference"}), 400
     if not verify_member_commitment_proof(body["commitment"], device_binding, body["commitment_proof"]):
         return jsonify({"ok": False, "reason": "invalid-commitment-proof"}), 400
 
@@ -63,8 +66,8 @@ def register() -> tuple[Any, int]:
     registry = store.load("issuer", "member_registry.json", default={}) or {}
     registry[body["trace_reference"]] = {
         "member_id": member_id,
-        "vehicle_id": body["vehicle_id"],
         "trace_reference": body["trace_reference"],
+        "member_public_key": body.get("member_public_key"),
         "tpm_pub_pem": body["tpm_pub_pem"],
         "device_binding": device_binding,
         "revocation_trapdoor": body["revocation_trapdoor"],
@@ -76,9 +79,9 @@ def register() -> tuple[Any, int]:
     logger.append(
         {
             "event": "register",
-            "vehicle_id": body["vehicle_id"],
             "member_id": member_id,
             "trace_reference": body["trace_reference"],
+            "member_public_key": body.get("member_public_key"),
         },
         "issuer",
         "register.jsonl",

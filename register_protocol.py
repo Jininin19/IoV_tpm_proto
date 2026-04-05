@@ -6,6 +6,7 @@ from typing import Any
 from crypto_utils import (
     build_device_binding,
     build_member_commitment,
+    build_member_public_key,
     build_revocation_trapdoor,
     build_trace_reference,
     canonical_json,
@@ -30,7 +31,8 @@ def _ensure_member_secrets(state: dict[str, Any], tpm_pub_pem: str) -> dict[str,
         "k_secret": k_secret,
         "blind_r": blind_r,
         "device_binding": device_binding,
-        "trace_reference": build_trace_reference(f_secret),
+        "member_public_key": build_member_public_key(f_secret),
+        "trace_reference": build_trace_reference(build_member_public_key(f_secret)),
     }
     state["member_secrets"] = secret_state
     return secret_state
@@ -57,9 +59,9 @@ def execute_register(agent: VehicleAgent) -> dict[str, Any]:
     )
 
     request_payload = {
-        "vehicle_id": agent.vehicle_id,
         "tpm_pub_pem": tpm_pub_pem,
         "register_time": now_iso(),
+        "member_public_key": secrets_state["member_public_key"],
         "trace_reference": secrets_state["trace_reference"],
         "commitment": commitment,
         "commitment_proof": commitment_proof,

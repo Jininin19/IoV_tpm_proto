@@ -1,0 +1,40 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IoV TPM-DAA Showcase Console</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <p class="eyebrow">IoV TPM-DAA</p>
+        <h1>业务展示终端</h1>
+      </div>
+
+      <section class="sidebar-card nav-card">
+        <p class="card-label">模块导航</p>
+        <div id="module-nav" class="module-nav"></div>
+      </section>
+
+      <section class="sidebar-card compact-card">
+        <div class="card-head">
+          <p class="card-label">后端状态</p>
+          <button id="refresh-health" class="mini-btn" type="button">刷新</button>
+        </div>
+        <input id="api-base" class="sidebar-input" type="text" placeholder="可选：自定义 API 地址">
+        <div id="service-status" class="service-status"></div>
+        <span id="health-updated" class="status-hint">未检测</span>
+      </section>
+    </aside>
+
+    <main class="workspace">
+      <section id="module-detail" class="module-detail"></section>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

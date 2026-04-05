@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 from typing import Any
@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request
 
 from config import HTTP_TIMEOUT, ISSUER_URL, RSU_URL, TA_HOST, TA_PORT
 from crypto_utils import (
+    build_member_public_key,
     build_revocation_tag,
     build_trace_reference,
     decrypt_revocation_trapdoor,
@@ -47,16 +48,18 @@ def trace_and_revoke() -> tuple[Any, int]:
         return jsonify({"ok": False, "reason": "event-not-found"}), 404
 
     f_secret = open_trace_handle(event["trace_handle"])
-    trace_reference = build_trace_reference(f_secret)
+    member_public_key = build_member_public_key(f_secret)
+    trace_reference = build_trace_reference(member_public_key)
     issuer_resp = requests.get(f"{ISSUER_URL}/member/resolve/{trace_reference}", timeout=HTTP_TIMEOUT)
     issuer_resp.raise_for_status()
     member = issuer_resp.json()["member"]
 
     k_secret = decrypt_revocation_trapdoor(member["revocation_trapdoor"])
-    rsu_context = requests.get(f"{RSU_URL}/context", timeout=HTTP_TIMEOUT)
-    rsu_context.raise_for_status()
-    current_context = rsu_context.json()
-    new_version = int(current_context["version"]) + 1
+    runtime_resp = requests.get(f"{RSU_URL}/admin/runtime-state", timeout=HTTP_TIMEOUT)
+    runtime_resp.raise_for_status()
+    runtime_state = runtime_resp.json()
+    new_version = int(runtime_state["version"]) + 1
+    auth_cycle = int(runtime_state["auth_cycle"])
     new_tag = build_revocation_tag(new_version, event["domain"], k_secret)
 
     revoke_resp = requests.post(
@@ -77,9 +80,10 @@ def trace_and_revoke() -> tuple[Any, int]:
             "event": "trace-and-revoke",
             "event_id": event_id,
             "member_id": member["member_id"],
-            "vehicle_id": member["vehicle_id"],
             "trace_reference": trace_reference,
+            "member_public_key": member_public_key,
             "version": new_version,
+            "auth_cycle": auth_cycle,
         },
         "ta",
         "trace_revoke.jsonl",
@@ -89,10 +93,11 @@ def trace_and_revoke() -> tuple[Any, int]:
             {
                 "ok": True,
                 "member_id": member["member_id"],
-                "vehicle_id": member["vehicle_id"],
                 "trace_reference": trace_reference,
+                "member_public_key": member_public_key,
                 "revocation_tag": new_tag,
                 "version": new_version,
+                "auth_cycle": auth_cycle,
             }
         ),
         200,

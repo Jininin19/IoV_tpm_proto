@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
 import hashlib
@@ -46,20 +46,20 @@ class TPMManager:
 
     def _run(self, *args: str, allow_fail: bool = False) -> subprocess.CompletedProcess[str]:
         if shutil.which(args[0]) is None:
-            raise TPMError(f"未找到命令 {args[0]}，请先安装 tpm2-tools 和 swtpm")
+            raise TPMError(f"TPM command not found: {args[0]}. Install tpm2-tools and swtpm, or use TPM_MODE=software.")
         proc = subprocess.run(args, capture_output=True, text=True, check=False, env=self._env())
         if proc.returncode != 0 and not allow_fail:
             extra_hint = ""
             stderr = proc.stderr or ""
             if "No standard TCTI could be loaded" in stderr or "Could not load tcti" in stderr:
                 extra_hint = (
-                    "\n诊断建议:"
-                    "\n1. 确认已启动 swtpm 模拟器。"
-                    "\n2. 确认已导出 TPM2TOOLS_TCTI=swtpm:host=127.0.0.1,port=2321。"
-                    "\n3. 先执行 tpm2_getcap properties-fixed 验证模拟器连通性。"
+                    "\nDiagnostics:" \
+                    "\n1. Ensure the swtpm simulator is running." \
+                    "\n2. Export TPM2TOOLS_TCTI=swtpm:host=127.0.0.1,port=2321." \
+                    "\n3. Run tpm2_getcap properties-fixed to verify connectivity."
                 )
             raise TPMError(
-                f"命令执行失败: {' '.join(args)}\nSTDOUT: {proc.stdout}\nSTDERR: {stderr}{extra_hint}"
+                f"Command failed: {' '.join(args)}\nSTDOUT: {proc.stdout}\nSTDERR: {stderr}{extra_hint}"
             )
         return proc
 
@@ -176,6 +176,12 @@ class TPMManager:
             return
         if preferred_mode == "tpm2":
             self._initialize_tools_mode()
+            return
+        if preferred_mode == "auto":
+            try:
+                self._initialize_tools_mode()
+            except TPMError:
+                self._initialize_software_mode()
             return
         try:
             self._initialize_tools_mode()

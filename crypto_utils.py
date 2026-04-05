@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
 import hashlib
@@ -146,6 +146,10 @@ def build_member_commitment(f_secret: int, k_secret: int, blind_r: int, device_b
     )
 
 
+def build_member_public_key(f_secret: int) -> dict[str, int]:
+    return g1_element(f_secret)
+
+
 def prove_member_commitment(
     commitment: int,
     f_secret: int,
@@ -179,8 +183,8 @@ def verify_member_commitment_proof(commitment: int, device_binding: int, proof: 
     return lhs == rhs
 
 
-def build_trace_reference(f_secret: int) -> str:
-    return sha256_hex("trace-reference", str(f_secret))
+def build_trace_reference(member_public_key: dict[str, int] | str) -> str:
+    return sha256_hex("trace-reference", member_public_key)
 
 
 def encrypt_scalar_for_ta(value: int) -> dict[str, int]:
@@ -442,12 +446,13 @@ def _token_mac(payload: dict[str, Any]) -> str:
     ).decode("ascii").rstrip("=")
 
 
-def issue_token(domain: str, version: int, tpm_pub_pem: str, event_id: str) -> dict[str, Any]:
+def issue_token(domain: str, version: int, auth_cycle: int, tpm_pub_pem: str, event_id: str) -> dict[str, Any]:
     now_ts = int(time.time())
     payload = {
         "token_id": sha256_hex("token-id", event_id, now_ts, secrets.token_hex(8)),
         "domain": domain,
         "version": version,
+        "auth_cycle": auth_cycle,
         "issued_at": now_ts,
         "expires_at": now_ts + TOKEN_TTL_SECONDS,
         "holder_binding": sha256_hex("token-holder", tpm_pub_pem),
@@ -473,3 +478,4 @@ def verify_token(token: dict[str, Any], tpm_pub_pem: str | None = None) -> tuple
         if payload["holder_binding"] != expected:
             return False, "token-holder-mismatch"
     return True, "ok"
+
