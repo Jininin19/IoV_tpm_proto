@@ -92,9 +92,14 @@ def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
     if not target.exists():
         return []
     rows: list[dict[str, Any]] = []
-    for line in target.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+    for idx, line in enumerate(target.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
             rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            # Skip corrupted/truncated lines so post-processing can continue.
+            print(f"[read_jsonl] skip invalid JSON line {idx} in {target}")
     return rows
 
 
@@ -134,6 +139,5 @@ def summarize_latencies(latencies: list[float]) -> dict[str, float | int]:
 
 def copy_config_snapshot(config: dict[str, Any], destination: str | Path) -> Path:
     return write_json(destination, config)
-
 
 

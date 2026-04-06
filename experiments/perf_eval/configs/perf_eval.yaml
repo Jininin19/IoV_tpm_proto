@@ -1,18 +1,20 @@
 {
   "output_dir": "experiments/outputs/perf_eval",
-  "concurrency_levels": [1, 5, 10, 20],
-  "warmup_sec": 5,
-  "measure_sec": 20,
+  "concurrency_levels": [1, 2, 4, 8, 16, 32],
+  "warmup_sec": 10,
+  "measure_sec": 25,
   "repeat": 3,
-  "vehicle_pool_factor": 4,
+  "vehicle_pool_factor": 2,
   "resource_sample_interval_sec": 1.0,
   "mixed_ratios": ["1:1", "1:4", "1:9"],
-  "mixed_concurrency": 20,
+  "mixed_concurrency": 64,
   "rsu_mode": "single",
-  "attack_mix_concurrency": 20,
+  "attack_mix_concurrency": 64,
   "malicious_ratios": [0.0, 0.1, 0.2, 0.3, 0.4],
   "vehicle_workers": [
     "http://192.168.31.184:5090",
-    "http://192.168.31.196:5090"
+    "http://192.168.31.196:5090",
+    "http://192.168.31.113:5090",
+    "http://192.168.31.120:5090"
   ]
 }

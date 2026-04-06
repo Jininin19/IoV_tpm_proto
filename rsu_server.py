@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import atexit
+import os
+import queue
 import threading
 import time
 import uuid
@@ -13,8 +16,16 @@ from config import (
     DEFAULT_DOMAIN,
     DEFAULT_REVOCATION_VERSION,
     NONCE_TTL_SECONDS,
+    RSU_EVENT_LOG_BATCH_SIZE,
+    RSU_EVENT_LOG_FLUSH_INTERVAL_MS,
+    RSU_EVENT_LOG_MODE,
+    RSU_EVENT_LOG_QUEUE_MAX,
     RSU_HOST,
+    RSU_NONCE_CLEANUP_INTERVAL_SECONDS,
     RSU_PORT,
+    RSU_SERVER_MODE,
+    RSU_WAITRESS_CONNECTION_LIMIT,
+    RSU_WAITRESS_THREADS,
 )
 from crypto_utils import (
     canonical_json,
@@ -30,6 +41,8 @@ app = Flask(__name__)
 store = JsonStore()
 logger = JsonLogger()
 RUNTIME_LOCK = threading.RLock()
+_LAST_NONCE_CLEANUP_TS = 0.0
+_REVOKED_TAG_SET: set[int] = set()
 
 
 def _default_revocations() -> dict[str, Any]:
@@ -86,9 +99,85 @@ def _cleanup_nonces(nonces: dict[str, Any], now_ts: float | None = None) -> dict
     return retained
 
 
+def _refresh_revoked_tag_set() -> None:
+    global _REVOKED_TAG_SET
+    _REVOKED_TAG_SET = set(int(item) for item in _REVOCATION_STATE.get("revoked_tags", []))
+
+
+def _maybe_cleanup_nonces(now_ts: float | None = None, *, force: bool = False) -> None:
+    global _LAST_NONCE_CLEANUP_TS
+    now_ts = float(now_ts or time.time())
+    if not force and now_ts - _LAST_NONCE_CLEANUP_TS < RSU_NONCE_CLEANUP_INTERVAL_SECONDS:
+        return
+    _CONTEXT_STATE["nonces"] = _cleanup_nonces(_CONTEXT_STATE.get("nonces", {}), now_ts)
+    _LAST_NONCE_CLEANUP_TS = now_ts
+
+
+class _RsuAsyncLogger:
+    def __init__(self, sink: JsonLogger):
+        self.sink = sink
+        self._queue: queue.Queue[tuple[dict[str, Any], tuple[str, ...]]] = queue.Queue(maxsize=RSU_EVENT_LOG_QUEUE_MAX)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="rsu-async-logger", daemon=True)
+        self._dropped = 0
+        self._thread.start()
+
+    def append(self, record: dict[str, Any], *parts: str) -> None:
+        try:
+            self._queue.put_nowait((record, tuple(parts)))
+        except queue.Full:
+            self._dropped += 1
+            if self._dropped % 100 == 1:
+                app.logger.warning("rsu async log queue full, dropped=%s", self._dropped)
+
+    def _drain_batch(self) -> None:
+        first = self._queue.get(timeout=max(0.005, RSU_EVENT_LOG_FLUSH_INTERVAL_MS / 1000.0))
+        batch = [first]
+        for _ in range(max(1, RSU_EVENT_LOG_BATCH_SIZE) - 1):
+            try:
+                batch.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        for record, parts in batch:
+            self.sink.append(record, *parts)
+
+    def _run(self) -> None:
+        while not self._stop.is_set() or not self._queue.empty():
+            try:
+                self._drain_batch()
+            except queue.Empty:
+                continue
+            except Exception as exc:
+                app.logger.warning("rsu async logger error: %s", exc)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+
 _REVOCATION_STATE = _load_revocations_from_disk()
 _CONTEXT_STATE = _load_context_from_disk()
-_CONTEXT_STATE["nonces"] = _cleanup_nonces(_CONTEXT_STATE.get("nonces", {}))
+_maybe_cleanup_nonces(force=True)
+_refresh_revoked_tag_set()
+
+_async_logger: _RsuAsyncLogger | None = None
+if RSU_EVENT_LOG_MODE == "async":
+    _async_logger = _RsuAsyncLogger(logger)
+
+
+def _append_event(record: dict[str, Any], *parts: str) -> None:
+    if RSU_EVENT_LOG_MODE == "off":
+        return
+    if _async_logger is not None:
+        _async_logger.append(record, *parts)
+        return
+    logger.append(record, *parts)
+
+
+@atexit.register
+def _stop_async_logger() -> None:
+    if _async_logger is not None:
+        _async_logger.stop()
 
 
 def _snapshot_runtime_state() -> dict[str, Any]:
@@ -111,19 +200,19 @@ def _persist_revocations() -> None:
 
 def _persist_context_state() -> None:
     _CONTEXT_STATE["updated_at"] = now_iso()
-    _CONTEXT_STATE["nonces"] = _cleanup_nonces(_CONTEXT_STATE.get("nonces", {}))
+    _maybe_cleanup_nonces(force=True)
     store.save(deepcopy(_CONTEXT_STATE), "rsu", "context_state.json")
 
 
 def load_runtime_state() -> dict[str, Any]:
     with RUNTIME_LOCK:
-        _CONTEXT_STATE["nonces"] = _cleanup_nonces(_CONTEXT_STATE.get("nonces", {}))
+        _maybe_cleanup_nonces()
         return _snapshot_runtime_state()
 
 
 def issue_context_nonce() -> tuple[str, int]:
     with RUNTIME_LOCK:
-        _CONTEXT_STATE["nonces"] = _cleanup_nonces(_CONTEXT_STATE.get("nonces", {}))
+        _maybe_cleanup_nonces()
         nonce = uuid.uuid4().hex
         _CONTEXT_STATE["nonces"][nonce] = {"issued_at": time.time(), "used": False}
         auth_cycle = int(_CONTEXT_STATE.get("auth_cycle", DEFAULT_AUTH_CYCLE))
@@ -133,11 +222,13 @@ def issue_context_nonce() -> tuple[str, int]:
 def consume_context_nonce(nonce: str) -> tuple[bool, str]:
     with RUNTIME_LOCK:
         now_ts = time.time()
-        _CONTEXT_STATE["nonces"] = _cleanup_nonces(_CONTEXT_STATE.get("nonces", {}), now_ts)
-        entry = (_CONTEXT_STATE.get("nonces") or {}).get(nonce)
+        _maybe_cleanup_nonces(now_ts=now_ts)
+        nonces = _CONTEXT_STATE.get("nonces") or {}
+        entry = nonces.get(nonce)
         if not entry:
             return False, "unknown-nonce"
         if now_ts - float(entry.get("issued_at", 0.0)) > NONCE_TTL_SECONDS:
+            nonces.pop(nonce, None)
             return False, "stale-nonce"
         if bool(entry.get("used")):
             return False, "replay-detected"
@@ -149,8 +240,8 @@ def consume_context_nonce(nonce: str) -> tuple[bool, str]:
 @app.get("/context")
 def get_context() -> tuple[Any, int]:
     try:
+        nonce, auth_cycle = issue_context_nonce()
         with RUNTIME_LOCK:
-            nonce, auth_cycle = issue_context_nonce()
             version = int(_REVOCATION_STATE["version"])
         context = {
             "domain": DEFAULT_DOMAIN,
@@ -202,11 +293,10 @@ def strong_auth() -> tuple[Any, int]:
     step_start = time.perf_counter()
     with RUNTIME_LOCK:
         current_version = int(_REVOCATION_STATE["version"])
-        revoked_tags = set(int(item) for item in _REVOCATION_STATE.get("revoked_tags", []))
     profile["revocation_check_ms"] = round((time.perf_counter() - step_start) * 1000, 3)
     if int(body["version"]) != current_version:
         return jsonify({"ok": False, "reason": "version-mismatch"}), 409
-    if int(body["revocation_tag"]) in revoked_tags:
+    if int(body["revocation_tag"]) in _REVOKED_TAG_SET:
         return jsonify({"ok": False, "reason": "revoked"}), 403
 
     step_start = time.perf_counter()
@@ -262,7 +352,7 @@ def strong_auth() -> tuple[Any, int]:
     profile["token_issue_ms"] = round((time.perf_counter() - step_start) * 1000, 3)
 
     step_start = time.perf_counter()
-    logger.append(
+    _append_event(
         {
             "event_id": event_id,
             "trace_handle": body["trace_handle"],
@@ -371,10 +461,11 @@ def admin_revoke() -> tuple[Any, int]:
         _REVOCATION_STATE["last_member_id"] = body["member_id"]
         _REVOCATION_STATE["last_trace_reference"] = body["trace_reference"]
         _persist_revocations()
+        _refresh_revoked_tag_set()
         version = int(_REVOCATION_STATE["version"])
         auth_cycle = int(_CONTEXT_STATE.get("auth_cycle", DEFAULT_AUTH_CYCLE))
         revoked_tags = list(_REVOCATION_STATE["revoked_tags"])
-    logger.append(
+    _append_event(
         {
             "event": "revoke",
             "event_id": body["event_id"],
@@ -402,7 +493,7 @@ def admin_advance_cycle() -> tuple[Any, int]:
         _CONTEXT_STATE["nonces"] = {}
         _persist_context_state()
         runtime = _snapshot_runtime_state()
-    logger.append(
+    _append_event(
         {
             "event": "advance-auth-cycle",
             "previous_auth_cycle": current_cycle,
@@ -441,9 +532,10 @@ def admin_reset_runtime() -> tuple[Any, int]:
             }
         )
         _persist_revocations()
+        _refresh_revoked_tag_set()
         _persist_context_state()
         runtime = _snapshot_runtime_state()
-    logger.append(
+    _append_event(
         {
             "event": "reset-runtime",
             "version": version,
@@ -457,4 +549,19 @@ def admin_reset_runtime() -> tuple[Any, int]:
 
 
 if __name__ == "__main__":
-    app.run(host=RSU_HOST, port=RSU_PORT, debug=False, threaded=True)
+    if RSU_SERVER_MODE == "waitress":
+        try:
+            from waitress import serve
+        except ModuleNotFoundError:
+            app.logger.warning("RSU_SERVER_MODE=waitress but waitress is not installed, fallback to flask server")
+            app.run(host=RSU_HOST, port=RSU_PORT, debug=False, threaded=True)
+        else:
+            serve(
+                app,
+                host=RSU_HOST,
+                port=RSU_PORT,
+                threads=max(4, RSU_WAITRESS_THREADS),
+                connection_limit=max(128, RSU_WAITRESS_CONNECTION_LIMIT),
+            )
+    else:
+        app.run(host=RSU_HOST, port=RSU_PORT, debug=False, threaded=True)

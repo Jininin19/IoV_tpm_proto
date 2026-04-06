@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
+import requests
+
 from experiments.common import (
     append_jsonl,
     copy_config_snapshot,
@@ -72,6 +74,18 @@ def _perf_request_record(
     return record
 
 
+def _exception_result(exc: Exception, started_at: float) -> dict[str, Any]:
+    reason = str(exc) or exc.__class__.__name__
+    if isinstance(exc, requests.exceptions.Timeout):
+        reason = f"timeout: {reason}"
+    return {
+        "ok": False,
+        "reason": reason,
+        "http_status": None,
+        "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 3),
+    }
+
+
 def _prepare_agents(prefix: str, count: int, need_fast: bool = False, worker_urls: list[str] | None = None) -> list[Any]:
     agents = []
     for idx in range(count):
@@ -113,7 +127,14 @@ def _run_workers(
         futures = [executor.submit(wrapped, factory) for factory in worker_factories]
         time.sleep(max(0.0, start_at - time.time()))
         start_event.set()
-        return [future.result() for future in futures]
+        results: list[dict[str, Any]] = []
+        for future in futures:
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                print(f"[bench_runner] worker failed but continue: {exc}")
+                results.append({"latencies": [], "total_count": 0, "success_count": 0})
+        return results
 
 
 def _strong_worker(agent: Any, scenario: str, repeat: int, concurrency: int, request_log: Path) -> Callable[[float, float], dict[str, Any]]:
@@ -122,8 +143,12 @@ def _strong_worker(agent: Any, scenario: str, repeat: int, concurrency: int, req
         total_count = 0
         success_count = 0
         while time.time() < stop_at:
-            request_payload, context = capture_strong_request(agent)
-            result = send_strong_request(agent, request_payload, context=context, log_result=False)
+            started_at = time.perf_counter()
+            try:
+                request_payload, context = capture_strong_request(agent)
+                result = send_strong_request(agent, request_payload, context=context, log_result=False)
+            except Exception as exc:
+                result = _exception_result(exc, started_at)
             total_count += 1
             if result.get("ok"):
                 success_count += 1
@@ -163,9 +188,13 @@ def _fast_worker(
         total_count = 0
         success_count = 0
         while time.time() < stop_at:
-            ensure_fast_ready(agent)
-            request_payload, _context = capture_fast_request(agent)
-            result = send_fast_request(agent, request_payload, log_result=False)
+            started_at = time.perf_counter()
+            try:
+                ensure_fast_ready(agent)
+                request_payload, _context = capture_fast_request(agent)
+                result = send_fast_request(agent, request_payload, log_result=False)
+            except Exception as exc:
+                result = _exception_result(exc, started_at)
             total_count += 1
             if result.get("ok"):
                 success_count += 1
@@ -209,13 +238,17 @@ def _mixed_worker(
         success_count = 0
         while time.time() < stop_at:
             choice = random.choice(population)
-            if choice == "strong_auth":
-                request_payload, context = capture_strong_request(agent)
-                result = send_strong_request(agent, request_payload, context=context, log_result=False)
-            else:
-                ensure_fast_ready(agent)
-                request_payload, _context = capture_fast_request(agent)
-                result = send_fast_request(agent, request_payload, log_result=False)
+            started_at = time.perf_counter()
+            try:
+                if choice == "strong_auth":
+                    request_payload, context = capture_strong_request(agent)
+                    result = send_strong_request(agent, request_payload, context=context, log_result=False)
+                else:
+                    ensure_fast_ready(agent)
+                    request_payload, _context = capture_fast_request(agent)
+                    result = send_fast_request(agent, request_payload, log_result=False)
+            except Exception as exc:
+                result = _exception_result(exc, started_at)
             total_count += 1
             if result.get("ok"):
                 success_count += 1
@@ -249,16 +282,24 @@ def _malicious_replay_worker(
     request_log: Path,
     malicious_ratio: float,
 ) -> Callable[[float, float], dict[str, Any]]:
-    replay_request, replay_context = capture_strong_request(agent)
-    seed_result = send_strong_request(agent, replay_request, context=replay_context, log_result=False)
-    del seed_result
+    replay_request: dict[str, Any] | None = None
+    replay_context: dict[str, Any] | None = None
 
     def run(warmup_deadline: float, stop_at: float) -> dict[str, Any]:
+        nonlocal replay_request, replay_context
         latencies: list[float] = []
         total_count = 0
         success_count = 0
         while time.time() < stop_at:
-            result = send_strong_request(agent, copy.deepcopy(replay_request), context=replay_context, log_result=False)
+            started_at = time.perf_counter()
+            try:
+                if replay_request is None or replay_context is None:
+                    replay_request, replay_context = capture_strong_request(agent)
+                    _seed_result = send_strong_request(agent, replay_request, context=replay_context, log_result=False)
+                    del _seed_result
+                result = send_strong_request(agent, copy.deepcopy(replay_request), context=replay_context, log_result=False)
+            except Exception as exc:
+                result = _exception_result(exc, started_at)
             total_count += 1
             if result.get("ok"):
                 success_count += 1

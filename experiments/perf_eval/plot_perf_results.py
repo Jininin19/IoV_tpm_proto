@@ -26,6 +26,17 @@ def _avg(items: list[dict[str, Any]], field: str) -> float:
     return round(mean(values), 3) if values else 0.0
 
 
+def _avg_any(items: list[dict[str, Any]], fields: list[str]) -> float:
+    values: list[float] = []
+    for item in items:
+        for field in fields:
+            value = item.get(field)
+            if value is not None:
+                values.append(float(value))
+                break
+    return round(mean(values), 3) if values else 0.0
+
+
 def _format_x_label(value: Any) -> str:
     if isinstance(value, float):
         return f"{value:.1f}"
@@ -164,7 +175,10 @@ def plot_perf_results(input_dir: Path) -> None:
         x_values = sorted(grouped)
         if not x_values:
             continue
-        throughput = [_avg(grouped[level], "success_throughput_req_s") for level in x_values]
+        throughput = [
+            _avg_any(grouped[level], ["success_throughput_req_s", "throughput_req_s"])
+            for level in x_values
+        ]
         avg_latency = [_avg(grouped[level], "avg_latency_ms") for level in x_values]
         p95_latency = [_avg(grouped[level], "p95_latency_ms") for level in x_values]
 
@@ -191,7 +205,10 @@ def plot_perf_results(input_dir: Path) -> None:
         for row in mixed_rows:
             grouped_ratio[str(row.get("ratio") or "unknown")].append(row)
         ratio_labels = sorted(grouped_ratio, key=lambda item: tuple(int(part) for part in item.split(":")) if ":" in item else (999, 999))
-        throughput = [_avg(grouped_ratio[ratio], "success_throughput_req_s") for ratio in ratio_labels]
+        throughput = [
+            _avg_any(grouped_ratio[ratio], ["success_throughput_req_s", "throughput_req_s"])
+            for ratio in ratio_labels
+        ]
         avg_latency = [_avg(grouped_ratio[ratio], "avg_latency_ms") for ratio in ratio_labels]
         _plot_line(
             figures_dir / "mixed_load_throughput.svg",
